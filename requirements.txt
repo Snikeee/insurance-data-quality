@@ -1,0 +1,4 @@
+Flask>=3.1,<4
+Flask-SQLAlchemy>=3.1,<4
+redis>=6,<8
+cryptography>=45,<50
