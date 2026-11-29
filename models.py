@@ -12,7 +12,7 @@ ROLES = {
     "admin": "Администратор", "auditor": "Аудитор",
 }
 DEFAULTS = {
-    "inactive": 180, "budget_kib": 42, "tariff": 24.0, "energy": 0.12,
+    "inactive": 180, "budget_kib": 30, "tariff": 24.0, "energy": 0.12,
     "retention": {"policies": 730, "claims": 365, "payments": 365},
 }
 
@@ -53,7 +53,7 @@ class Dataset(db.Model):
 
     @property
     def stored_size(self):
-        return self.packed_size if self.archived else self.size
+        return min(self.packed_size, self.size) if self.archived else self.size
 
 
 class Settings(db.Model):

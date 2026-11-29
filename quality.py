@@ -132,15 +132,15 @@ def verify_link(category, row, parsed, amount, reference, today, found):
 
 
 def build_quality(current, read, today):
-    reference = {category: defaultdict(set) for category in SCHEMAS}
+    references = defaultdict(lambda: {category: defaultdict(set) for category in SCHEMAS})
     parsed = {item.id: read_csv(read(item), item.category) for item in current}
     for item in current:
         key = SCHEMAS[item.category][0]
         for row in parsed[item.id]:
             if row[key]:
-                reference[item.category][row[key]].add(tuple(row.values()))
+                references[item.owner_id][item.category][row[key]].add(tuple(row.values()))
     detail = {
-        item.id: inspect_rows(item.category, parsed[item.id], reference, today)
+        item.id: inspect_rows(item.category, parsed[item.id], references[item.owner_id], today)
         for item in current
     }
     counts = Counter({kind: 0 for kind in ISSUES})
@@ -203,7 +203,9 @@ def assess(items, read, config, today):
         elif not item.archived and item.id in duplicates | stale | overdue | copies:
             saving = max(0, item.size - item.packed_size)
             plan.append((item, "Рассмотреть сжатое архивирование", saving))
+    quality_gain = 100 * WEIGHTS["quality"] * ratio(failed, count)
     return {
+        "quality_gain": quality_gain,
         "index": index if items else None, "scores": scores, "count": len(items),
         "total": total, "active": active, "breakdown": breakdown, "rows": count,
         "failed": failed, "quality": quality, "detail": detail, "plan": plan,

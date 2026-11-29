@@ -35,7 +35,7 @@ def cipher():
 def contents(item):
     try:
         data = cipher().decrypt(item.content)
-        return gzip.decompress(data) if item.archived else data
+        return gzip.decompress(data) if item.archived and item.packed_size < item.size else data
     except (InvalidToken, OSError, EOFError) as error:
         raise ValueError("Файл повреждён или не открывается текущим ключом.") from error
 
@@ -76,13 +76,14 @@ def set_content(item, data):
     packed = compressed(data)
     item.size, item.packed_size = len(data), len(packed)
     item.checksum = sha256(data).hexdigest()
-    item.content = cipher().encrypt(packed if item.archived else data)
+    item.content = cipher().encrypt(packed if item.archived and len(packed) < len(data) else data)
     item.confirmed = False
 
 
 def archive(item, today, actor):
     if not item.archived:
-        item.content = cipher().encrypt(compressed(contents(item)))
+        if item.packed_size < item.size:
+            item.content = cipher().encrypt(compressed(contents(item)))
         item.archived = today
         if item.pending == "archive":
             item.pending = None

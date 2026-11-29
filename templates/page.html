@@ -83,7 +83,12 @@
     <h2>Хранение и рекомендации</h2>
     <p>Оценка за месяц: {{ '%.8f'|format(stats.total / (1024**3) * cfg.tariff) }} ₽ и
       {{ '%.8f'|format(stats.total / (1024**3) * cfg.energy) }} кВт·ч. Избыточные и неактуальные файлы занимают
-      {{ percent(stats.waste / stats.total) }} объёма и дают такую же долю расчётных затрат.</p>
+      {{ percent(stats.waste / stats.total) }} объёма. На них приходится
+      {{ '%.8f'|format(stats.waste / (1024**3) * cfg.tariff) }} ₽ и
+      {{ '%.8f'|format(stats.waste / (1024**3) * cfg.energy) }} кВт·ч в месяц.</p>
+    {% if stats.failed %}<p>Исправить отмеченные строки в исходных выгрузках и повторить проверку.
+      При устранении всех замечаний на текущей выборке вклад качества вырастет на
+      {{ '%.2f'|format(stats.quality_gain) }} п. индекса.</p>{% endif %}
     {% if stats.plan %}
     <p>Потенциальное высвобождение: <strong>{{ stats.saving }} байт</strong>.
       Экономия за месяц: {{ '%.8f'|format(stats.saving / (1024**3) * cfg.tariff) }} ₽ и
@@ -104,10 +109,19 @@
     {% if history_error %}<p class="notice">Redis недоступен. История появится после восстановления подключения.</p>
     {% elif not history %}<p>Замеров пока нет.</p>
     {% else %}
+      <h3>Индекс</h3>
       {% for point in history %}
         <div class="bar history">
           <time>{{ point.at }} UTC</time><progress value="{{ point.index }}" max="100" aria-label="Индекс {{ point.at }}"></progress>
-          <span>{{ '%.2f'|format(point.index) }} · {{ point.total }} Б</span>
+          <span>{{ '%.2f'|format(point.index) }}</span>
+        </div>
+      {% endfor %}
+      <h3>Объём хранения</h3>
+      {% set peak = history | map(attribute='total') | max %}
+      {% for point in history %}
+        <div class="bar history">
+          <time>{{ point.at }} UTC</time><progress value="{{ point.total }}" max="{{ peak }}" aria-label="Объём {{ point.at }}"></progress>
+          <span>{{ point.total }} Б</span>
         </div>
       {% endfor %}
       <div class="table-wrap"><table>

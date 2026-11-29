@@ -1,7 +1,6 @@
 """Веб-приложение оценки качества данных страхового хранилища."""
 
 import csv
-from datetime import date
 from functools import wraps
 from hashlib import sha256
 from io import BytesIO, StringIO
@@ -157,6 +156,12 @@ def register_routes(app):
             if not token or not secrets.compare_digest(token, request.form.get("csrf", "")):
                 abort(400, "Форма устарела. Открой страницу заново.")
         return None
+
+    @app.after_request
+    def response_headers(response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.context_processor
     def labels():
@@ -333,13 +338,10 @@ def register_routes(app):
             data = contents(item)
         else:
             raise ValueError("Выбери CSV-файл.")
-        previous = item.checksum
         for field, value in info.items():
             setattr(item, field, value)
         if not identifier or upload and upload.filename:
             set_content(item, data)
-            if previous == item.checksum:
-                item.confirmed = False
         else:
             read_csv(data, item.category)
         db.session.add(item)
@@ -500,10 +502,16 @@ def register_routes(app):
         output = StringIO()
         writer = csv.writer(output)
         writer.writerow(("Показатель", "Значение"))
-        for key in ("index", "count", "total", "active", "rows", "failed", "saving",
-                    "duplicate_share", "copy_share", "stale_share", "overdue_share", "compression"):
-            writer.writerow((key, stats[key]))
+        keys = ("index", "count", "total", "active", "rows", "failed", "saving", "duplicate_share",
+                "backup_share", "derived_share", "stale_share", "overdue_share", "compression",
+                "age_mean", "age_max", "duplicate_count", "versions", "waste", "quality_gain")
+        writer.writerows((key, stats[key]) for key in keys)
+        writer.writerows(stats["scores"].items())
         writer.writerows(stats["quality"].items())
+        for field, factor in (("cost_rub_month", settings()["tariff"]),
+                              ("energy_kwh_month", settings()["energy"])):
+            for scope in ("total", "waste", "saving"):
+                writer.writerow((f"{field}_{scope}", stats[scope] / 1024**3 * factor))
         audit(g.user.login, "Выгрузка отчёта")
         db.session.commit()
         return Response("\ufeff" + output.getvalue(), mimetype="text/csv",
