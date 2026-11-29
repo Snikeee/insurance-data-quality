@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Качество страховых данных{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header>
+    <div class="shell header">
+      <a class="brand" href="{{ url_for('dashboard') if g.user else url_for('login') }}">Качество страховых данных</a>
+      {% if g.user %}
+      <nav aria-label="Основное меню">
+        <a href="{{ url_for('dashboard') }}">Сводка</a>
+        <a href="{{ url_for('catalog') }}">Каталог</a>
+        {% if g.user.role in ('steward', 'admin') %}<a href="{{ url_for('rules') }}">Настройки</a>{% endif %}
+        {% if g.user.role == 'admin' %}
+          <a href="{{ url_for('backup_page') }}">Резервные копии</a>
+          <a href="{{ url_for('users_page') }}">Пользователи</a>
+        {% endif %}
+        {% if g.user.role in ('admin', 'auditor') %}<a href="{{ url_for('audit_page') }}">Журнал</a>{% endif %}
+        <a href="{{ url_for('about') }}">Об авторе</a>
+      </nav>
+      <form action="{{ url_for('logout') }}" method="post" class="account">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <span>{{ g.user.login }} · {{ roles[g.user.role] }}</span>
+        <button class="secondary">Выйти</button>
+      </form>
+      {% endif %}
+    </div>
+  </header>
+  <main class="shell">
+    {% for message in get_flashed_messages() %}<p class="notice" role="status">{{ message }}</p>{% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

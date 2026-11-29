@@ -1,0 +1,281 @@
+{% extends 'base.html' %}
+{% macro token() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% macro percent(value) %}{{ "%.1f"|format(100 * value) }} %{% endmacro %}
+{% macro action(endpoint, label, item=none, operation=none) %}
+<form method="post" action="{{ url_for(endpoint, identifier=item.id) if item else url_for(endpoint) }}">
+  {{ token() }}
+  {% if operation %}<input type="hidden" name="action" value="{{ operation }}">{% endif %}
+  <button class="secondary">{{ label }}</button>
+</form>
+{% endmacro %}
+{% block content %}
+{% if page == 'auth' %}
+  <section class="auth">
+    <h1>{{ 'Регистрация' if registering else 'Вход в систему' }}</h1>
+    <form method="post" class="fields">
+      {{ token() }}
+      <label>Логин<input name="login" required minlength="3" maxlength="32" autocomplete="username"></label>
+      <label>Пароль<input type="password" name="password" required minlength="{{ 10 if registering else 1 }}" maxlength="128"
+        autocomplete="{{ 'new-password' if registering else 'current-password' }}"></label>
+      <button>{{ 'Создать учётную запись' if registering else 'Войти' }}</button>
+    </form>
+    <p><a href="{{ url_for('login' if registering else 'register') }}">{{ 'Вход' if registering else 'Регистрация' }}</a></p>
+  </section>
+{% elif page == 'dashboard' %}
+  <div class="heading">
+    <h1>Оценка экологичности данных</h1>
+    <div class="actions">
+      {% if stats.count and g.user.role != 'auditor' %}{{ action('snapshot', 'Сохранить замер') }}{% endif %}
+      {% if g.user.role in ('admin', 'auditor') %}<a class="button secondary" href="{{ url_for('export_report') }}">Скачать отчёт CSV</a>{% endif %}
+    </div>
+  </div>
+  <div class="metrics">
+    <div><span>Индекс экологичности</span><strong>{{ '%.2f'|format(stats.index) if stats.index is not none else '—' }} <small>из 100</small></strong></div>
+    <div><span>Наборы данных</span><strong>{{ stats.count }}</strong></div>
+    <div><span>Объём хранения</span><strong>{{ '%.2f'|format(stats.total / 1024) }} <small>КиБ</small></strong></div>
+    {% if users is not none %}<div><span>Пользователи</span><strong>{{ users }}</strong></div>{% endif %}
+  </div>
+  {% if stats.count %}
+  <div class="columns">
+    <section class="panel">
+      <h2>Компоненты индекса</h2>
+      {% for key, score in stats.scores.items() %}
+        <div class="bar">
+          <span>{{ score_labels[key] }}</span>
+          {% if key == 'quality' and not stats.rows %}<span>Нет строк</span>
+          {% else %}<progress value="{{ score }}" max="1" aria-label="{{ score_labels[key] }}"></progress><span>{{ percent(score) }}</span>{% endif %}
+        </div>
+      {% endfor %}
+    </section>
+    <section class="panel">
+      <h2>Объём по категориям</h2>
+      {% for key, size in stats.breakdown.category.items() %}
+        <div class="bar">
+          <span>{{ categories[key] }}</span><progress value="{{ size }}" max="{{ stats.total }}" aria-label="{{ categories[key] }}"></progress>
+          <span>{{ '%.1f'|format(size / 1024) }} КиБ</span>
+        </div>
+      {% endfor %}
+      <p>Формат: CSV · {{ stats.breakdown.format.CSV }} байт</p>
+      <p>Подразделения: {% for name, size in stats.breakdown.department.items() %}{{ name }} — {{ size }} Б{{ ' · ' if not loop.last }}{% endfor %}</p>
+    </section>
+    <section class="panel">
+      <h2>Проверка страховых записей</h2>
+      <p>Проверено строк: {{ stats.rows }}. С нарушениями: {{ stats.failed }}{% if stats.rows %} ({{ percent(stats.failed / stats.rows) }}){% endif %}.</p>
+      <dl>
+        {% for key, value in stats.quality.items() %}<dt>{{ issue_labels[key] }}</dt><dd>{{ value }}{% if stats.rows %} · {{ percent(value / stats.rows) }}{% endif %}</dd>{% endfor %}
+      </dl>
+      {% if stats.failed %}<p>Открой карточку основного файла, чтобы увидеть строки и причины расхождений.</p>{% endif %}
+    </section>
+    <section class="panel">
+      <h2>Избыточность и актуальность</h2>
+      <dl>
+        <dt>Полные дубликаты</dt><dd>{{ stats.duplicate_count }} · {{ percent(stats.duplicate_share) }} объёма</dd>
+        <dt>Резервные / производные выгрузки</dt><dd>{{ percent(stats.backup_share) }} / {{ percent(stats.derived_share) }}</dd>
+        <dt>Наборы с несколькими версиями</dt><dd>{{ stats.versions }}</dd>
+        <dt>Коэффициент сжатия gzip</dt><dd>{{ '%.3f'|format(stats.compression) }}</dd>
+        <dt>Без обращений от {{ cfg.inactive }} дней</dt><dd>{{ percent(stats.stale_share) }}</dd>
+        <dt>Превышение срока хранения</dt><dd>{{ percent(stats.overdue_share) }}</dd>
+        <dt>Возраст средний / максимальный</dt><dd>{{ '%.1f'|format(stats.age_mean) }} / {{ stats.age_max }} дн.</dd>
+      </dl>
+    </section>
+  </div>
+  <section>
+    <h2>Хранение и рекомендации</h2>
+    <p>Оценка за месяц: {{ '%.8f'|format(stats.total / (1024**3) * cfg.tariff) }} ₽ и
+      {{ '%.8f'|format(stats.total / (1024**3) * cfg.energy) }} кВт·ч. Избыточные и неактуальные файлы занимают
+      {{ percent(stats.waste / stats.total) }} объёма и дают такую же долю расчётных затрат.</p>
+    {% if stats.plan %}
+    <p>Потенциальное высвобождение: <strong>{{ stats.saving }} байт</strong>.
+      Экономия за месяц: {{ '%.8f'|format(stats.saving / (1024**3) * cfg.tariff) }} ₽ и
+      {{ '%.8f'|format(stats.saving / (1024**3) * cfg.energy) }} кВт·ч.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Файл</th><th>Предлагаемая мера</th><th>Высвобождение, Б</th></tr></thead>
+      <tbody>{% for item, measure, saving in stats.plan %}
+        <tr><td><a href="{{ url_for('view_dataset', identifier=item.id) }}">{{ item.name }}</a></td><td>{{ measure }}</td><td>{{ saving }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% else %}<p>Кандидаты на архивирование и удаление отсутствуют.</p>{% endif %}
+  </section>
+  {% else %}
+    <p>Нет данных для оценки. Открой каталог, чтобы подключить источник.</p>
+  {% endif %}
+  <section>
+    <h2>Динамика сохранённых замеров</h2>
+    {% if history_error %}<p class="notice">Redis недоступен. История появится после восстановления подключения.</p>
+    {% elif not history %}<p>Замеров пока нет.</p>
+    {% else %}
+      {% for point in history %}
+        <div class="bar history">
+          <time>{{ point.at }} UTC</time><progress value="{{ point.index }}" max="100" aria-label="Индекс {{ point.at }}"></progress>
+          <span>{{ '%.2f'|format(point.index) }} · {{ point.total }} Б</span>
+        </div>
+      {% endfor %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>Замер, UTC</th>{% for key in score_labels %}<th>{{ score_labels[key] }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for point in history %}<tr><td>{{ point.at }}</td>{% for key in score_labels %}
+          <td>{{ '—' if key == 'quality' and not point.rows else percent(point.scores[key]) }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+      </table></div>
+    {% endif %}
+  </section>
+{% elif page == 'catalog' %}
+  <div class="heading">
+    <h1>Каталог наборов данных</h1>
+    {% if g.user.role != 'auditor' %}<div class="actions">
+      <a class="button" href="{{ url_for('edit_dataset') }}">Добавить CSV</a>
+      {{ action('scan_source', 'Импортировать каталог') }}
+    </div>{% endif %}
+  </div>
+  <form method="get" class="filters panel">
+    <label>Поиск<input name="q" value="{{ filters.get('q', '') }}" placeholder="Имя или подразделение"></label>
+    <label>Категория<select name="category"><option value="">Все</option>
+      {% for key, label in categories.items() %}<option value="{{ key }}" {{ 'selected' if filters.get('category') == key }}>{{ label }}</option>{% endfor %}
+    </select></label>
+    <label>Формат<select name="format"><option value="">Все</option><option value="csv" {{ 'selected' if filters.get('format') == 'csv' }}>CSV</option></select></label>
+    <label>Объём от, Б<input name="min_bytes" type="number" min="0" value="{{ filters.get('min_bytes', '') }}"></label>
+    <label>Обращение до<input name="before" type="date" value="{{ filters.get('before', '') }}"></label>
+    <label>Сортировка<select name="sort">{% for key, label in [('name','По имени'),('size','По объёму'),('accessed','По обращению'),('created','По дате создания')] %}
+      <option value="{{ key }}" {{ 'selected' if filters.get('sort') == key }}>{{ label }}</option>{% endfor %}
+    </select></label>
+    <button>Найти</button>
+  </form>
+  {% if items %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Файл</th><th>Категория</th><th>Владелец</th><th>Версия</th><th>Вид</th><th>Объём, Б</th><th>Обращение</th><th>Состояние</th></tr></thead>
+    <tbody>{% for item in items %}
+      <tr><td><a href="{{ url_for('view_dataset', identifier=item.id) }}">{{ item.name }}</a></td>
+        <td>{{ categories[item.category] }}</td><td>{{ item.owner.login }}</td><td>{{ item.version }}</td><td>{{ kinds[item.kind] }}</td>
+        <td>{{ item.stored_size }}</td><td>{{ item.accessed }}</td><td>{{ 'Архив' if item.archived else 'Активный' }}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<p>Наборы данных не найдены.</p>{% endif %}
+{% elif page == 'dataset' %}
+  <p><a href="{{ url_for('catalog') }}">Вернуться в каталог</a></p>
+  <h1>{{ item.name }}</h1>
+  <dl class="panel details">
+    <dt>Категория / формат</dt><dd>{{ categories[item.category] }} / CSV</dd>
+    <dt>Владелец / подразделение</dt><dd>{{ item.owner.login }} / {{ item.department }}</dd>
+    <dt>Набор / версия / вид</dt><dd>{{ item.family }} / {{ item.version }} / {{ kinds[item.kind] }}</dd>
+    <dt>Источник</dt><dd>{{ item.source }}</dd>
+    <dt>Создание / изменение / обращение</dt><dd>{{ item.created }} / {{ item.modified }} / {{ item.accessed }}</dd>
+    <dt>Исходный / хранимый объём</dt><dd>{{ item.size }} / {{ item.stored_size }} Б</dd>
+    <dt>Контрольная сумма SHA-256</dt><dd><code>{{ item.checksum }}</code></dd>
+    <dt>Состояние</dt><dd>{{ 'Архив с ' ~ item.archived if item.archived else 'Активный' }}</dd>
+    <dt>Дубликат</dt><dd>{{ ('Подтверждён' if item.confirmed else 'Совпала контрольная сумма') if duplicates else 'Нет совпадения' }}</dd>
+    {% if item.pending %}<dt>Запрос</dt><dd>{{ 'На удаление' if item.pending == 'delete' else 'На архивирование' }}</dd>{% endif %}
+  </dl>
+  {% if g.user.role != 'auditor' %}
+    <div class="actions">
+      <a class="button" href="{{ url_for('edit_dataset', identifier=item.id) }}">Изменить</a>
+      {{ action('download', 'Скачать CSV', item) }}
+      {% if not item.archived and item.pending != 'archive' %}{{ action('lifecycle_request', 'Запросить архивирование', item, 'archive') }}{% endif %}
+      {% if item.pending != 'delete' %}{{ action('lifecycle_request', 'Запросить удаление', item, 'delete') }}{% endif %}
+      {% if g.user.role in ('steward','admin') and item.pending == 'archive' %}{{ action('archive_dataset', 'Архивировать', item) }}{% endif %}
+      {% if g.user.role in ('steward','admin') and duplicates and not item.confirmed %}{{ action('confirm_duplicate', 'Подтвердить дубликат', item) }}{% endif %}
+    </div>
+    {% if g.user.role == 'admin' and item.archived and can_delete and item.pending == 'delete' %}
+    <form class="danger-form" method="post" action="{{ url_for('delete_dataset', identifier=item.id) }}">
+      {{ token() }}<label><input type="checkbox" name="confirm" value="yes" required> Подтверждаю удаление управляемой копии</label>
+      <button class="danger">Удалить</button>
+    </form>{% endif %}
+  {% endif %}
+  <section>
+    <h2>Результаты проверки записей</h2>
+    {% if issues is none %}<p>Проверяются последние активные версии основных наборов.</p>
+    {% elif not issues %}<p>Нарушения не обнаружены.</p>
+    {% else %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Строка CSV</th><th>Ключ</th><th>Замечания</th></tr></thead>
+      <tbody>{% for number, key, findings in issues %}<tr><td>{{ number }}</td><td>{{ key or '—' }}</td>
+        <td>{% for kind, detail in findings %}{{ issue_labels[kind] }} — {{ detail }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+  </section>
+{% elif page == 'edit' %}
+  <h1>{{ 'Изменить набор данных' if item else 'Добавить набор данных' }}</h1>
+  <form method="post" class="fields edit" enctype="multipart/form-data">
+    {{ token() }}
+    <label>Имя файла<input name="name" required maxlength="120" value="{{ item.name if item else '' }}" placeholder="policies_v1.csv"></label>
+    <label>Подразделение<input name="department" required maxlength="60" value="{{ item.department if item else '' }}"></label>
+    <label>Имя набора<input name="family" required maxlength="80" value="{{ item.family if item else '' }}"></label>
+    <label>Категория<select name="category">{% for key, label in categories.items() %}
+      <option value="{{ key }}" {{ 'selected' if item and item.category == key }}>{{ label }}</option>{% endfor %}</select></label>
+    <label>Версия<input name="version" type="number" min="1" max="99999" value="{{ item.version if item else 1 }}" required></label>
+    <label>Вид<select name="kind">{% for key, label in kinds.items() %}
+      <option value="{{ key }}" {{ 'selected' if item and item.kind == key }}>{{ label }}</option>{% endfor %}</select></label>
+    {% for field, label in [('created','Создание'),('modified','Изменение'),('accessed','Последнее обращение')] %}
+      <label>{{ label }}<input name="{{ field }}" type="date" max="{{ today }}" required value="{{ item|attr(field) if item else today }}"></label>
+    {% endfor %}
+    <label>{{ 'Новый CSV (при замене)' if item else 'CSV-файл' }}<input type="file" name="csv" accept=".csv,text/csv" {{ 'required' if not item }}></label>
+    <button>Сохранить</button>
+  </form>
+  <section><h2>Заголовки CSV</h2>
+    <ul>{% for key, fields in schemas.items() %}<li>{{ categories[key] }} — <code>{{ fields|join(',') }}</code></li>{% endfor %}</ul>
+  </section>
+{% elif page == 'settings' %}
+  <h1>Настройки хранения и оценки</h1>
+  <form method="post" class="fields edit">
+    {{ token() }}
+    <label>Порог неактуальности, дн.<input type="number" name="inactive" min="1" max="36500" required value="{{ cfg.inactive }}"></label>
+    <label>Лимит активного объёма, КиБ<input type="number" name="budget_kib" min="1" required value="{{ cfg.budget_kib }}"></label>
+    <label>Тариф, ₽/(ГиБ·мес.)<input type="number" name="tariff" step="any" min="0" required value="{{ cfg.tariff }}"></label>
+    <label>Энергоёмкость, кВт·ч/(ГиБ·мес.)<input type="number" name="energy" step="any" min="0" required value="{{ cfg.energy }}"></label>
+    {% for key, label in categories.items() %}<label>{{ label }}, срок хранения в днях
+      <input type="number" name="{{ key }}" min="1" max="36500" required value="{{ cfg.retention[key] }}"></label>{% endfor %}
+    <button>Сохранить правила</button>
+  </form>
+{% elif page == 'backups' %}
+  <h1>Резервные копии</h1>
+  <div class="actions">{{ action('backup_page', 'Создать полную копию', operation='full') }}
+    {{ action('backup_page', 'Создать инкрементальную копию', operation='incremental') }}</div>
+  {% if entries %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Копия</th><th>Тип</th><th>Дата, UTC</th><th>Записано / удалено</th><th>Действия</th></tr></thead>
+    <tbody>{% for name, kind, at, changed, deleted in entries %}
+      <tr><td><code>{{ name[:14] }}…{{ name[-6:] }}</code></td>
+        <td>{{ {'full':'Полная','incremental':'Инкрементальная','damaged':'Повреждена'}[kind] }}</td>
+        <td>{{ at }}</td><td>{{ changed }} / {{ deleted }}</td>
+        <td>{% if kind != 'damaged' %}
+          <form method="post" class="actions">
+            {{ token() }}<input type="hidden" name="name" value="{{ name }}">
+            <button class="secondary" name="action" value="verify">Проверить</button>
+            <label><input type="checkbox" name="confirm" value="yes"> Подтверждаю замену каталога</label>
+            <button class="danger" name="action" value="restore">Восстановить</button>
+          </form>{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<p>Резервных копий пока нет.</p>{% endif %}
+{% elif page == 'users' %}
+  <h1>Пользователи и роли</h1>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Логин</th><th>Роль</th><th>Назначение роли</th></tr></thead>
+    <tbody>{% for user in users %}
+      <tr><td>{{ user.login }}</td><td>{{ roles[user.role] }}</td><td>
+      {% if user.id == g.user.id %}Текущая учётная запись{% else %}
+      <form method="post" class="actions">{{ token() }}<input type="hidden" name="id" value="{{ user.id }}">
+        <select name="role" aria-label="Роль для {{ user.login }}">{% for key, label in roles.items() %}
+          <option value="{{ key }}" {{ 'selected' if user.role == key }}>{{ label }}</option>{% endfor %}</select>
+        <button class="secondary">Сохранить</button>
+      </form>{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+{% elif page == 'audit' %}
+  <div class="heading"><h1>Журнал действий</h1><a class="button secondary" href="{{ url_for('export_report') }}">Скачать отчёт CSV</a></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Время, UTC</th><th>Пользователь</th><th>Операция</th><th>Описание</th></tr></thead>
+    <tbody>{% for entry in events %}<tr><td>{{ entry.at }}</td><td>{{ entry.actor }}</td><td>{{ entry.event }}</td><td>{{ entry.detail }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+{% elif page == 'about' %}
+  <h1>Об авторе</h1>
+  <dl class="panel details">
+    <dt>Автор</dt><dd>Чикарев Евгений К. (Чикарев Е. К.)</dd>
+    <dt>Группа и вуз</dt><dd>ИД23-1, Финансовый университет при Правительстве Российской Федерации</dd>
+    <dt>Контакт</dt><dd>{{ contact }}</dd>
+    <dt>Опыт</dt><dd>Разработка учебных веб-приложений с реляционной БД. В этом проекте использованы Python, Flask, SQLite и Redis.</dd>
+    <dt>Начало и окончание работ</dt><dd>29.11.2026 — 29.11.2026</dd>
+  </dl>
+{% else %}
+  <h1>Не удалось выполнить операцию</h1>
+  <p class="notice" role="alert">{{ message }}</p>
+  <p><a href="{{ url_for('dashboard' if g.user else 'login') }}">{{ 'Вернуться на сводку' if g.user else 'Перейти ко входу' }}</a></p>
+{% endif %}
+{% endblock %}
