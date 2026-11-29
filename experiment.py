@@ -1,23 +1,26 @@
 """Воспроизводимый прогон сценария на отдельных учебных данных."""
 
+from argparse import ArgumentParser
+from datetime import date
 from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from sqlalchemy import select
+from werkzeug.security import generate_password_hash
 
-from app import create_app, settings
+from app import assessment_date, create_app, settings
 from demo import generate
 from models import Dataset, User, db, now
 from quality import assess
-from storage import contents
+from storage import contents, verified_state
 
 PASSWORD = "insurance-demo-password"
 
 
 def measure():
-    result = assess(list(db.session.scalars(select(Dataset))), contents, settings(), now().date())
+    result = assess(list(db.session.scalars(select(Dataset))), contents, settings(), assessment_date())
     result["breakdown"] = {key: dict(values) for key, values in result["breakdown"].items()}
     result["recommendations"] = [(item.name, measure, saving) for item, measure, saving in result["plan"]]
     result["archive"] = db.session.query(Dataset).filter(Dataset.archived.is_not(None)).count()
@@ -26,15 +29,18 @@ def measure():
     return result
 
 
-def run(root):
+def run(root, model_date=None):
     root = Path(root)
-    app = create_app({
+    model_date = model_date or now().date()
+    config = {
         "TESTING": True, "SECRET_KEY": "coursework-test-session",
         "SQLALCHEMY_DATABASE_URI": f"sqlite:///{root / 'test.sqlite'}",
         "SOURCE_DIR": root / "source", "BACKUP_DIR": root / "backups",
-    })
-    generate(root / "source", now().date())
-    generate(root / "clean", now().date(), clean=True)
+        "ASSESSMENT_DATE": model_date,
+    }
+    app = create_app(config)
+    generate(root / "source", model_date)
+    generate(root / "clean", model_date, clean=True)
     with app.test_client() as client:
         def post(route, data=None, expected=302):
             with client.session_transaction() as session:
@@ -80,7 +86,16 @@ def run(root):
             post("/users", {"id": user_ids[role], "role": role})
 
         switch("owner")
+        post("/source/import", expected=403)
+        assert "Импортировать каталог" not in client.get("/catalog").text
+        switch("admin")
+        post("/users", {"id": user_ids["owner"], "role": "steward"})
+        switch("owner")
         post("/source/import")
+        switch("admin")
+        post("/users", {"id": user_ids["owner"], "role": "owner"})
+        switch("owner")
+        post("/source/import", expected=403)
         assert b"policies_v2.csv" in client.get("/catalog?category=policies&format=csv&min_bytes=100").data
         assert b"claims_v2.csv" not in client.get("/catalog?category=policies").data
         assert client.get("/audit").status_code == 403
@@ -88,7 +103,7 @@ def run(root):
         assert client.get("/catalog?min_bytes=wrong").status_code == 400
         assert client.get("/about").status_code == 200
         assert client.get("/datasets/new").status_code == 200
-        first_day = now().date().isoformat()
+        first_day = model_date.isoformat()
         fields = {
             "name": "owner_check.csv", "category": "policies", "department": "Учебный",
             "family": "manual-check", "version": 1, "kind": "original",
@@ -116,7 +131,7 @@ def run(root):
         switch("admin")
         before = current()
         assert before["count"] == 7 and before["archive"] == 2 and before["rows"] == 501
-        assert before["failed"] > 0 and before["duplicate_count"] == 1
+        assert before["failed"] == 15 and before["duplicate_count"] == 1
         post("/snapshots")
         backup("full")
         full = newest().stem
@@ -141,7 +156,8 @@ def run(root):
             data["csv"] = (BytesIO((root / "clean" / name).read_bytes()), name)
             post(f"/datasets/{item.id}/edit", data)
         after = current()
-        assert after["count"] == 3 and after["failed"] == 0 and after["index"] == 100.0
+        assert after["count"] == 3 and after["rows"] == 500
+        assert after["failed"] == 0 and after["index"] == 100.0
         assert after["index"] > before["index"] and after["total"] < before["total"]
         post("/snapshots")
         assert client.get("/").text.count('aria-label="Индекс ') == 2
@@ -149,6 +165,11 @@ def run(root):
         incremental_path = newest()
         incremental = incremental_path.stem
         backup("verify", name=incremental)
+        post(f"/datasets/{primary.id}/request", {"action": "archive"})
+        post(f"/datasets/{primary.id}/archive")
+        archive_check = current()
+        assert archive_check["archive"] == 1 and archive_check["rows"] == 260
+        assert archive_check["failed"] == 0
 
         encrypted = incremental_path.read_bytes()
         header = json.loads(encrypted)
@@ -171,12 +192,30 @@ def run(root):
         response = post(f"/datasets/{added.id}/download", expected=200)
         assert response.data == clean_csv and response.headers["Content-Disposition"].startswith("attachment")
 
+    other_db = create_app({
+        **config, "SQLALCHEMY_DATABASE_URI": f"sqlite:///{root / 'other.sqlite'}",
+    })
+    with other_db.app_context():
+        db.session.add(User(id=user_ids["owner"], login="another_owner", role="owner",
+                            password_hash=generate_password_hash(PASSWORD)))
+        db.session.commit()
+        try:
+            verified_state(full)
+        except ValueError as error:
+            assert "другого каталога" in str(error), error
+        else:
+            raise AssertionError("Копия из другого каталога прошла проверку.")
+        assert db.session.scalar(select(Dataset.id).limit(1)) is None
+
     with app.app_context():
         if not Path(root / "keep").exists():
             app.extensions["history"].delete(f"{app.config['HISTORY_PREFIX']}:all")
-    return {"date": now().date().isoformat(), "before": before, "after": after}
+    return {"date": model_date.isoformat(), "before": before, "after": after}
 
 
 if __name__ == "__main__":
+    parser = ArgumentParser(description="Запустить контрольный эксперимент.")
+    parser.add_argument("--date", type=date.fromisoformat, help="Дата замера в формате ГГГГ-ММ-ДД.")
+    args = parser.parse_args()
     with TemporaryDirectory(prefix="insurance-experiment-") as temporary:
-        print(json.dumps(run(temporary), ensure_ascii=False, indent=2))
+        print(json.dumps(run(temporary, args.date), ensure_ascii=False, indent=2))

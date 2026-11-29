@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from flask_sqlalchemy import SQLAlchemy
 
 db = SQLAlchemy()
+CATALOG_ID_ROW = 2
 
 CATEGORIES = {"policies": "Полисы", "claims": "Страховые случаи", "payments": "Выплаты"}
 KINDS = {"original": "Основной", "copy": "Производная копия", "backup": "Резервная копия"}

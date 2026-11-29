@@ -13,7 +13,7 @@ from cryptography.fernet import InvalidToken
 from flask import current_app
 from sqlalchemy import delete, select
 
-from models import Audit, CATEGORIES, Dataset, KINDS, User, db, now
+from models import Audit, CATALOG_ID_ROW, CATEGORIES, Dataset, KINDS, Settings, User, db, now
 from quality import day, expired, read_csv
 
 MAX_FILE = 512 * 1024
@@ -161,8 +161,9 @@ def import_source(owner, today):
 
 def data_snapshot():
     state = {}
-    for item in db.session.scalars(select(Dataset)):
+    for item, login in db.session.execute(select(Dataset, User.login).join(Dataset.owner)):
         row = {key: getattr(item, key) for key in COLUMNS}
+        row["owner_login"] = login
         for key in DATE_FIELDS:
             row[key] = row[key].isoformat() if row[key] else None
         row["content"] = base64.b64encode(row["content"]).decode("ascii")
@@ -196,10 +197,19 @@ def load_backup(name):
         raise ValueError(f"Копия {name} отсутствует или не прошла проверку целостности.") from error
 
 
+def catalog_id():
+    return db.session.get(Settings, CATALOG_ID_ROW).values["catalog_id"]
+
+
 def resolve_backup(name):
     chain = []
+    identity = catalog_id()
     while name:
         record = load_backup(name)
+        if not record.get("catalog_id"):
+            raise ValueError("Старая копия без привязки к каталогу. Создай новую полную копию.")
+        if record["catalog_id"] != identity:
+            raise ValueError("Резервная копия создана для другого каталога.")
         chain.append(record)
         name = record["parent"]
     if not chain or chain[-1]["kind"] != "full":
@@ -224,6 +234,7 @@ def make_backup(kind):
     name = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f") + "-" + uuid4().hex
     record = {
         "name": name, "parent": parent, "kind": kind, "at": now().isoformat(" "),
+        "catalog_id": catalog_id(),
         "rows": {key: value for key, value in state.items() if previous.get(key) != value},
         "deleted": sorted(previous.keys() - state.keys()),
     }
@@ -241,12 +252,15 @@ def make_backup(kind):
 
 
 def verified_state(name):
-    users = set(db.session.scalars(select(User.id)))
+    users = dict(db.session.execute(select(User.id, User.login)).all())
     result = []
     for key, row in resolve_backup(name).items():
-        if not ID.fullmatch(key) or row["id"] != key or row["owner_id"] not in users:
-            raise ValueError("Копия ссылается на неизвестный объект или владельца.")
-        values = dict(row)
+        if not ID.fullmatch(key) or row["id"] != key:
+            raise ValueError("Копия ссылается на неизвестный объект.")
+        owner_login = users.get(row["owner_id"])
+        if not owner_login or owner_login != row.get("owner_login"):
+            raise ValueError("Владелец набора в резервной копии не совпадает с учётной записью.")
+        values = {key: row[key] for key in COLUMNS}
         for field in DATE_FIELDS:
             values[field] = date.fromisoformat(row[field]) if row[field] else None
         values["content"] = base64.b64decode(row["content"], validate=True)

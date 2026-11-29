@@ -15,16 +15,17 @@ from uuid import uuid4
 import click
 from cryptography.fernet import Fernet
 from flask import (
-    Flask, Response, abort, flash, g, redirect, render_template, request,
+    Flask, Response, abort, current_app, flash, g, redirect, render_template, request,
     send_file, session, url_for,
 )
 from redis import Redis, RedisError
 from sqlalchemy import event, or_, select, func
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from demo import generate
-from models import Audit, CATEGORIES, DEFAULTS, Dataset, KINDS, ROLES, Settings, User, db, now
+from models import Audit, CATALOG_ID_ROW, CATEGORIES, DEFAULTS, Dataset, KINDS, ROLES, Settings, User, db, now
 from quality import ISSUES, SCHEMAS, assess, day, expired, read_csv
 from storage import (
     MAX_FILE, archive, audit, backups, contents, import_source, load_backup, make_backup,
@@ -60,6 +61,7 @@ def create_app(overrides=None):
         BACKUP_DIR=os.getenv("BACKUP_DIR") or root / "backups",
         REDIS_URL=os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0"),
         MAX_CONTENT_LENGTH=MAX_FILE + 16 * 1024,
+        ASSESSMENT_DATE=None,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.getenv("SECURE_COOKIE") == "1",
     )
@@ -78,6 +80,12 @@ def create_app(overrides=None):
     with app.app_context():
         event.listen(db.engine, "connect", sqlite_setup)
         db.create_all()
+        if db.session.get(Settings, CATALOG_ID_ROW) is None:
+            db.session.execute(
+                insert(Settings).values(id=CATALOG_ID_ROW, values={"catalog_id": uuid4().hex})
+                .on_conflict_do_nothing(index_elements=[Settings.id])
+            )
+            db.session.commit()
     register_routes(app)
     register_commands(app)
     return app
@@ -86,6 +94,10 @@ def create_app(overrides=None):
 def sqlite_setup(connection, _):
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA secure_delete = ON")
+
+
+def assessment_date():
+    return current_app.config["ASSESSMENT_DATE"] or now().date()
 
 
 def settings():
@@ -127,7 +139,7 @@ def dataset(identifier):
 
 
 def report():
-    return assess(list(db.session.scalars(visible())), contents, settings(), now().date())
+    return assess(list(db.session.scalars(visible())), contents, settings(), assessment_date())
 
 
 def history_key(app):
@@ -167,7 +179,7 @@ def register_routes(app):
     def labels():
         session.setdefault("csrf", secrets.token_hex(24))
         return dict(categories=CATEGORIES, roles=ROLES, kinds=KINDS, issue_labels=ISSUES,
-                    score_labels=SCORES, today=now().date().isoformat(), csrf=session["csrf"])
+                    score_labels=SCORES, today=assessment_date().isoformat(), csrf=session["csrf"])
 
     @app.errorhandler(ValueError)
     def invalid(error):
@@ -235,7 +247,7 @@ def register_routes(app):
     @app.get("/")
     def dashboard():
         if g.user.role in STAFF:
-            retention(settings(), now().date())
+            retention(settings(), assessment_date())
         stats = report()
         history_error = False
         try:
@@ -304,10 +316,10 @@ def register_routes(app):
         return render("catalog", items=items, filters=filters)
 
     @app.post("/source/import")
-    @roles("owner", *STAFF)
+    @roles(*STAFF)
     def scan_source():
-        inserted, errors = import_source(g.user, now().date())
-        retention(settings(), now().date())
+        inserted, errors = import_source(g.user, assessment_date())
+        retention(settings(), assessment_date())
         flash(f"Новых файлов в каталоге: {inserted}.")
         for message in errors:
             flash(message)
@@ -318,7 +330,7 @@ def register_routes(app):
         item = dataset(identifier)
         stats = report()
         return render("dataset", item=item, issues=stats["detail"].get(item.id),
-                      can_delete=expired(item, settings(), now().date()),
+                      can_delete=expired(item, settings(), assessment_date()),
                       duplicates=item.id in stats["duplicate_ids"])
 
     @app.route("/datasets/new", methods=["GET", "POST"])
@@ -328,7 +340,7 @@ def register_routes(app):
         item = dataset(identifier) if identifier else None
         if request.method == "GET":
             return render("edit", item=item, schemas=SCHEMAS)
-        info = metadata(request.form, now().date())
+        info = metadata(request.form, assessment_date())
         if item is None:
             item = Dataset(id=uuid4().hex, owner_id=g.user.id, source="Загрузка", **info)
         upload = request.files.get("csv")
@@ -347,7 +359,7 @@ def register_routes(app):
         db.session.add(item)
         audit(g.user.login, "Изменение метаданных или файла" if identifier else "Добавление", item.name)
         db.session.commit()
-        retention(settings(), now().date())
+        retention(settings(), assessment_date())
         flash("Набор сохранён.")
         return redirect(url_for("view_dataset", identifier=item.id))
 
@@ -356,7 +368,7 @@ def register_routes(app):
     def download(identifier):
         item = dataset(identifier)
         data = contents(item)
-        item.accessed = now().date()
+        item.accessed = assessment_date()
         audit(g.user.login, "Чтение файла", item.name)
         db.session.commit()
         return send_file(BytesIO(data), mimetype="text/csv", as_attachment=True, download_name=item.name)
@@ -382,7 +394,7 @@ def register_routes(app):
         item = dataset(identifier)
         if item.pending != "archive":
             raise ValueError("Для ручного архивирования нужен запрос.")
-        archive(item, now().date(), g.user.login)
+        archive(item, assessment_date(), g.user.login)
         db.session.commit()
         flash("Набор переведён в сжатый архив.")
         return redirect(url_for("view_dataset", identifier=item.id))
@@ -393,7 +405,7 @@ def register_routes(app):
         item = dataset(identifier)
         if request.form.get("confirm") != "yes":
             raise ValueError("Отметь подтверждение удаления.")
-        if item.pending != "delete" or not item.archived or not expired(item, settings(), now().date()):
+        if item.pending != "delete" or not item.archived or not expired(item, settings(), assessment_date()):
             raise ValueError("Удаление доступно после запроса, архивирования и истечения срока.")
         audit(g.user.login, "Подтверждённое удаление", item.name)
         db.session.delete(item)
@@ -437,7 +449,7 @@ def register_routes(app):
             db.session.merge(Settings(id=1, values=values))
             audit(g.user.login, "Изменение настроек")
             db.session.commit()
-            changed = retention(values, now().date())
+            changed = retention(values, assessment_date())
             flash(f"Настройки сохранены. Автоматически архивировано: {changed}.")
             return redirect(url_for("rules"))
         return render("settings", cfg=settings())
@@ -539,7 +551,7 @@ def register_commands(app):
     @click.option("--clean", is_flag=True, help="Создать исправленные исходные файлы.")
     @click.option("--date", "date_text", help="Дата измерения ГГГГ-ММ-ДД.")
     def demo(clean, date_text):
-        today = day(date_text) if date_text else now().date()
+        today = day(date_text) if date_text else assessment_date()
         if not today:
             raise click.ClickException("Укажи дату в формате ГГГГ-ММ-ДД.")
         root = Path(app.config["SOURCE_DIR"])
@@ -550,4 +562,4 @@ def register_commands(app):
 
     @app.cli.command("retention")
     def retention_command():
-        click.echo(f"Архивировано: {retention(settings(), now().date())}")
+        click.echo(f"Архивировано: {retention(settings(), assessment_date())}")

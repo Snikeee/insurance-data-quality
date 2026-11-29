@@ -131,14 +131,25 @@ def verify_link(category, row, parsed, amount, reference, today, found):
             found.append(("conflict", "Выплата без одобренного случая"))
 
 
-def build_quality(current, read, today):
+def build_quality(current, archived, read, today):
     references = defaultdict(lambda: {category: defaultdict(set) for category in SCHEMAS})
-    parsed = {item.id: read_csv(read(item), item.category) for item in current}
-    for item in current:
+    archive_refs = defaultdict(set)
+    parsed = {}
+    for item in (*current, *archived):
+        rows = read_csv(read(item), item.category)
+        if not item.archived:
+            parsed[item.id] = rows
         key = SCHEMAS[item.category][0]
-        for row in parsed[item.id]:
-            if row[key]:
+        for row in rows:
+            if not row[key]:
+                continue
+            if item.archived:
+                archive_refs[item.owner_id, item.category, row[key]].add(tuple(row.values()))
+            else:
                 references[item.owner_id][item.category][row[key]].add(tuple(row.values()))
+    for (owner, category, key), values in archive_refs.items():
+        references[owner][category].setdefault(key, values)
+
     detail = {
         item.id: inspect_rows(item.category, parsed[item.id], references[item.owner_id], today)
         for item in current
@@ -157,7 +168,7 @@ def ratio(part, total):
 
 
 def assess(items, read, config, today):
-    current, checksums, versions = {}, {}, Counter()
+    current, archived, checksums, versions = {}, {}, {}, Counter()
     duplicates, stale, overdue, copies = set(), set(), set(), set()
     breakdown = {key: Counter() for key in ("category", "department", "format")}
     total = sum(item.stored_size for item in items)
@@ -165,8 +176,9 @@ def assess(items, read, config, today):
     packed = sum(item.packed_size for item in items)
     for item in sorted(items, key=lambda item: (bool(item.archived), priority(item))):
         versions[group(item)] += 1
-        if not item.archived and item.kind == "original":
-            current.setdefault(group(item), item)
+        if item.kind == "original":
+            versions_in_scope = archived if item.archived else current
+            versions_in_scope.setdefault(group(item), item)
         if item.checksum in checksums:
             duplicates.add(item.id)
         checksums.setdefault(item.checksum, item.id)
@@ -180,7 +192,7 @@ def assess(items, read, config, today):
                            ("format", "CSV")):
             breakdown[key][label] += item.stored_size
 
-    count, failed, quality, detail = build_quality(current.values(), read, today)
+    count, failed, quality, detail = build_quality(current.values(), archived.values(), read, today)
     def size(ids):
         return sum(item.stored_size for item in items if item.id in ids)
 
