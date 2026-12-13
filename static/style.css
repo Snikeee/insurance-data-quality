@@ -36,8 +36,11 @@ p { margin: 9px 0; }
 .metrics span, .metrics small { color: #45566b; }
 .metrics strong { display: block; margin-top: 3px; font-size: 1.65rem; }
 .metrics small { font-size: .8rem; font-weight: 500; }
-.columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); margin-top: 12px; }
+.columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); margin-top: 12px; }
 .columns section { margin: 0; }
+.columns dl { grid-template-columns: minmax(0, 1fr) max-content; }
+.columns dt { overflow-wrap: anywhere; }
+.columns dd { text-align: right; }
 .bar {
   display: grid; grid-template-columns: 9.5rem minmax(40px, 1fr) auto; gap: 10px;
   align-items: center; margin: 8px 0; font-size: .9rem;
