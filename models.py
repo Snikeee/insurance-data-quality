@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import case
+from sqlalchemy.ext.hybrid import hybrid_property
 
 db = SQLAlchemy()
 CATALOG_ID_ROW = 2
@@ -13,7 +15,7 @@ ROLES = {
     "admin": "Администратор", "auditor": "Аудитор",
 }
 DEFAULTS = {
-    "inactive": 180, "budget_kib": 30, "tariff": 24.0, "energy": 0.12,
+    "inactive": 180, "budget_kib": 30, "tariff": 2.376, "energy": 0.000228,
     "retention": {"policies": 730, "claims": 365, "payments": 365},
 }
 
@@ -52,9 +54,14 @@ class Dataset(db.Model):
     confirmed = db.Column(db.Boolean, nullable=False, default=False)
     __table_args__ = (db.UniqueConstraint("owner_id", "name"),)
 
-    @property
+    @hybrid_property
     def stored_size(self):
         return min(self.packed_size, self.size) if self.archived else self.size
+
+    @stored_size.expression
+    def stored_size(cls):
+        compressed = cls.archived.is_not(None) & (cls.packed_size < cls.size)
+        return case((compressed, cls.packed_size), else_=cls.size)
 
 
 class Settings(db.Model):

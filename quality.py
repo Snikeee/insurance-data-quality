@@ -73,8 +73,14 @@ def expired(item, config, today):
 def inspect_rows(category, rows, reference, today):
     key = SCHEMAS[category][0]
     issues = []
+    seen = {}
     for number, row in enumerate(rows, 2):
         found = []
+        values = tuple(row[field] for field in SCHEMAS[category])
+        if values in seen:
+            found.append(("conflict", f"Повтор строки {seen[values]}"))
+        else:
+            seen[values] = number
         missing = [field for field, value in row.items() if not value]
         if missing:
             found.append(("missing", "Пустые поля " + ", ".join(missing)))
@@ -168,14 +174,15 @@ def ratio(part, total):
 
 
 def assess(items, read, config, today):
-    current, archived, checksums, versions = {}, {}, {}, Counter()
+    current, archived, checksums = {}, {}, {}
+    versions = defaultdict(set)
     duplicates, stale, overdue, copies = set(), set(), set(), set()
     breakdown = {key: Counter() for key in ("category", "department", "format")}
     total = sum(item.stored_size for item in items)
     active = sum(item.size for item in items if not item.archived)
     packed = sum(item.packed_size for item in items)
     for item in sorted(items, key=lambda item: (bool(item.archived), priority(item))):
-        versions[group(item)] += 1
+        versions[group(item)].add(item.version)
         if item.kind == "original":
             versions_in_scope = archived if item.archived else current
             versions_in_scope.setdefault(group(item), item)
@@ -229,5 +236,5 @@ def assess(items, read, config, today):
         "stale_share": ratio(size(stale), total), "overdue_share": ratio(size(overdue), total),
         "compression": rough_compression, "age_mean": ratio(sum(ages), len(ages)),
         "age_max": max(ages, default=0), "waste": size(duplicates | copies | stale | overdue),
-        "saving": sum(line[2] for line in plan), "versions": sum(n > 1 for n in versions.values()),
+        "saving": sum(line[2] for line in plan), "versions": sum(len(numbers) > 1 for numbers in versions.values()),
     }

@@ -82,17 +82,17 @@
   <section>
     <h2>Хранение и рекомендации</h2>
     <p>Оценка за месяц: {{ '%.8f'|format(stats.total / (1024**3) * cfg.tariff) }} ₽ и
-      {{ '%.8f'|format(stats.total / (1024**3) * cfg.energy) }} кВт·ч. Избыточные и неактуальные файлы занимают
+      {{ '%.12f'|format(stats.total / (1024**3) * cfg.energy) }} кВт·ч. Избыточные и неактуальные файлы занимают
       {{ percent(stats.waste / stats.total) }} объёма. На них приходится
       {{ '%.8f'|format(stats.waste / (1024**3) * cfg.tariff) }} ₽ и
-      {{ '%.8f'|format(stats.waste / (1024**3) * cfg.energy) }} кВт·ч в месяц.</p>
+      {{ '%.12f'|format(stats.waste / (1024**3) * cfg.energy) }} кВт·ч в месяц.</p>
     {% if stats.failed %}<p>Исправить отмеченные строки в исходных выгрузках и повторить проверку.
       При устранении всех замечаний на текущей выборке вклад качества вырастет на
       {{ '%.2f'|format(stats.quality_gain) }} п. индекса.</p>{% endif %}
     {% if stats.plan %}
     <p>Потенциальное высвобождение: <strong>{{ stats.saving }} байт</strong>.
       Экономия за месяц: {{ '%.8f'|format(stats.saving / (1024**3) * cfg.tariff) }} ₽ и
-      {{ '%.8f'|format(stats.saving / (1024**3) * cfg.energy) }} кВт·ч.</p>
+      {{ '%.12f'|format(stats.saving / (1024**3) * cfg.energy) }} кВт·ч.</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Файл</th><th>Предлагаемая мера</th><th>Высвобождение, Б</th></tr></thead>
       <tbody>{% for item, measure, saving in stats.plan %}
@@ -145,7 +145,7 @@
       {% for key, label in categories.items() %}<option value="{{ key }}" {{ 'selected' if filters.get('category') == key }}>{{ label }}</option>{% endfor %}
     </select></label>
     <label>Формат<select name="format"><option value="">Все</option><option value="csv" {{ 'selected' if filters.get('format') == 'csv' }}>CSV</option></select></label>
-    <label>Объём от, Б<input name="min_bytes" type="number" min="0" value="{{ filters.get('min_bytes', '') }}"></label>
+    <label>Хранимый объём от, Б<input name="min_bytes" type="number" min="0" value="{{ filters.get('min_bytes', '') }}"></label>
     <label>Обращение до<input name="before" type="date" value="{{ filters.get('before', '') }}"></label>
     <label>Сортировка<select name="sort">{% for key, label in [('name','По имени'),('size','По объёму'),('accessed','По обращению'),('created','По дате создания')] %}
       <option value="{{ key }}" {{ 'selected' if filters.get('sort') == key }}>{{ label }}</option>{% endfor %}
@@ -239,6 +239,7 @@
   </form>
 {% elif page == 'backups' %}
   <h1>Резервные копии</h1>
+  <p>Копия включает файлы и настройки оценки. Для старых копий без настроек действуют текущие сроки хранения.</p>
   <div class="actions">{{ action('backup_page', 'Создать полную копию', operation='full') }}
     {{ action('backup_page', 'Создать инкрементальную копию', operation='incremental') }}</div>
   {% if entries %}
@@ -252,7 +253,7 @@
           <form method="post" class="actions">
             {{ token() }}<input type="hidden" name="name" value="{{ name }}">
             <button class="secondary" name="action" value="verify">Проверить</button>
-            <label><input type="checkbox" name="confirm" value="yes"> Подтверждаю замену каталога</label>
+            <label><input type="checkbox" name="confirm" value="yes"> Подтверждаю замену каталога и настроек</label>
             <button class="danger" name="action" value="restore">Восстановить</button>
           </form>{% endif %}</td></tr>
     {% endfor %}</tbody>
@@ -281,7 +282,7 @@
 {% elif page == 'about' %}
   <h1>Об авторе</h1>
   <dl class="panel details">
-    <dt>Автор</dt><dd>Чикарев Евгений К. (Чикарев Е. К.)</dd>
+    <dt>Автор</dt><dd>Чикарев Евгений Кириллович</dd>
     <dt>Группа и вуз</dt><dd>ИД23-1, Финансовый университет при Правительстве Российской Федерации</dd>
     <dt>Контакт</dt><dd>{{ contact }}</dd>
     <dt>Опыт</dt><dd>Разработка учебных веб-приложений с реляционной БД. В этом проекте использованы Python, Flask, SQLite и Redis.</dd>

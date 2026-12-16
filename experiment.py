@@ -12,8 +12,8 @@ from werkzeug.security import generate_password_hash
 
 from app import assessment_date, create_app, settings
 from demo import generate
-from models import Dataset, User, db, now
-from quality import assess
+from models import DEFAULTS, Dataset, User, db, now
+from quality import assess, inspect_rows, read_csv
 from storage import contents, verified_state
 
 PASSWORD = "insurance-demo-password"
@@ -116,6 +116,13 @@ def run(root, model_date=None):
             f"/datasets/{primary.id}"
         ).data
         assert b"P021" not in primary.content
+        with app.app_context():
+            pair = assess([primary, duplicate], contents, settings(), model_date)
+            assert pair["versions"] == 0 and pair["duplicate_count"] == 1
+            row = read_csv(contents(primary), "policies")[0]
+            reference = {"policies": {row["policy_id"]: {tuple(row.values())}}}
+            repeats = inspect_rows("policies", [row, row], reference, model_date)
+            assert repeats == [(3, row["policy_id"], [("conflict", "Повтор строки 2")])]
         post(f"/datasets/{duplicate.id}/request", {"action": "archive"})
         post(f"/datasets/{duplicate.id}/delete", {"confirm": "yes"}, 403)
         switch("steward")
@@ -132,13 +139,14 @@ def run(root, model_date=None):
         before = current()
         assert before["count"] == 7 and before["archive"] == 2 and before["rows"] == 501
         assert before["failed"] == 15 and before["duplicate_count"] == 1
+        assert "claims_v1_backup.csv" not in client.get("/catalog?min_bytes=1000").text
         post("/snapshots")
         backup("full")
         full = newest().stem
         backup("verify", name=full)
         post(f"/datasets/{duplicate.id}/archive")
         post("/settings", {
-            "inactive": 180, "budget_kib": 30, "tariff": 24, "energy": .12,
+            "inactive": 180, "budget_kib": 30, "tariff": DEFAULTS["tariff"], "energy": DEFAULTS["energy"],
             "policies": 180, "claims": 365, "payments": 365,
         })
         for name in ("policies_v2_copy.csv", "policies_v1.csv", "claims_v1_backup.csv", "payments_v1_copy.csv"):
@@ -176,12 +184,19 @@ def run(root, model_date=None):
         header["sha256"] = "0" * 64
         incremental_path.write_text(json.dumps(header))
         post("/backups", {"action": "verify", "name": incremental}, 400)
+        post("/backups", {"action": "restore", "name": incremental, "confirm": "yes"}, 400)
+        assert current() == archive_check
         incremental_path.write_bytes(encrypted)
 
         backup("restore", name=full, confirm="yes")
-        assert current()["count"] == 7 and find("policies_v2.csv").checksum == primary.checksum
+        assert client.get("/").status_code == 200
+        assert current() == before
+        assert find("policies_v2.csv").checksum == primary.checksum
         backup("restore", name=incremental, confirm="yes")
-        assert current()["count"] == 3 and current()["failed"] == 0
+        assert client.get("/").status_code == 200
+        assert current() == after
+        with app.app_context():
+            assert settings()["retention"]["policies"] == 180
         assert "Восстановление" in client.get("/audit").text
         assert client.get("/backups").status_code == 200
         assert client.get("/missing").status_code == 404

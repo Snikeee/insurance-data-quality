@@ -219,22 +219,22 @@ def resolve_backup(name):
         for key in record["deleted"]:
             state.pop(key, None)
         state.update(record["rows"])
-    return state
+    return state, chain[0].get("settings")
 
 
-def make_backup(kind):
+def make_backup(kind, settings):
     if kind not in {"full", "incremental"}:
         raise ValueError("Неизвестный вид резервной копии.")
     paths = backups()
     if kind == "incremental" and not paths:
         raise ValueError("Сначала создай полную копию.")
     parent = paths[0].stem if kind == "incremental" else None
-    previous = resolve_backup(parent) if parent else {}
+    previous = resolve_backup(parent)[0] if parent else {}
     state = data_snapshot()
     name = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f") + "-" + uuid4().hex
     record = {
         "name": name, "parent": parent, "kind": kind, "at": now().isoformat(" "),
-        "catalog_id": catalog_id(),
+        "catalog_id": catalog_id(), "settings": settings,
         "rows": {key: value for key, value in state.items() if previous.get(key) != value},
         "deleted": sorted(previous.keys() - state.keys()),
     }
@@ -254,7 +254,8 @@ def make_backup(kind):
 def verified_state(name):
     users = dict(db.session.execute(select(User.id, User.login)).all())
     result = []
-    for key, row in resolve_backup(name).items():
+    state, saved_settings = resolve_backup(name)
+    for key, row in state.items():
         if not ID.fullmatch(key) or row["id"] != key:
             raise ValueError("Копия ссылается на неизвестный объект.")
         owner_login = users.get(row["owner_id"])
@@ -270,9 +271,11 @@ def verified_state(name):
             raise ValueError(f"Не совпадает контрольная сумма набора {item.name}.")
         read_csv(data, item.category)
         result.append(item)
-    return result
+    return result, saved_settings
 
 
-def restore_snapshot(items):
+def restore_snapshot(items, saved_settings):
+    if saved_settings is not None:
+        db.session.merge(Settings(id=1, values=saved_settings))
     db.session.execute(delete(Dataset))
     db.session.add_all(items)

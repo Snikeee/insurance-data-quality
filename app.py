@@ -304,13 +304,13 @@ def register_routes(app):
         if minimum:
             if not minimum.isascii() or not minimum.isdigit() or len(minimum) > 10:
                 raise ValueError("Минимальный объём задаётся целым числом байт.")
-            query = query.where(Dataset.size >= int(minimum))
+            query = query.where(Dataset.stored_size >= int(minimum))
         access = filters.get("before")
         if access:
             if not day(access):
                 raise ValueError("Дата последнего обращения указана неверно.")
             query = query.where(Dataset.accessed <= day(access))
-        order = {"name": Dataset.name, "size": Dataset.size.desc(), "accessed": Dataset.accessed,
+        order = {"name": Dataset.name, "size": Dataset.stored_size.desc(), "accessed": Dataset.accessed,
                  "created": Dataset.created.desc()}
         items = list(db.session.scalars(query.order_by(order.get(filters.get("sort"), Dataset.name))))
         return render("catalog", items=items, filters=filters)
@@ -460,16 +460,18 @@ def register_routes(app):
         if request.method == "POST":
             action = request.form.get("action")
             if action in {"full", "incremental"}:
-                name = make_backup(action)
+                name = make_backup(action, settings())
                 audit(g.user.login, "Создание резервной копии", f"{action} {name}")
                 flash("Резервная копия создана.")
             elif action in {"verify", "restore"}:
                 name = request.form.get("name", "")
                 if action == "restore" and request.form.get("confirm") != "yes":
                     raise ValueError("Подтверди замену каталога данными из копии.")
-                items = verified_state(name)
+                items, saved_settings = verified_state(name)
                 if action == "restore":
-                    restore_snapshot(items)
+                    restore_snapshot(items, saved_settings)
+                    if saved_settings is None:
+                        flash("В старой копии нет настроек. Сохранены текущие правила хранения.")
                 audit(g.user.login, "Восстановление" if action == "restore" else "Проверка копии", name)
                 verb = "Восстановлено" if action == "restore" else "Проверено"
                 flash(f"{verb} наборов: {len(items)}. Контрольные суммы совпали.")
@@ -531,7 +533,7 @@ def register_routes(app):
 
     @app.get("/about")
     def about():
-        return render("about", contact=os.getenv("AUTHOR_CONTACT", "уточняется"))
+        return render("about", contact=os.getenv("AUTHOR_CONTACT") or "https://github.com/Snikeee")
 
 
 def register_commands(app):
